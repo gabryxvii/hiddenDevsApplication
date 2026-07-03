@@ -1,34 +1,36 @@
 --[[ 
-
 	-- IMPORTANT --
 	Made by gabryxvii_ (discord)/ Gabry103 (roblox)
 	Game link : https://www.roblox.com/games/86962201967541/Battlegrounds-test 
 	(It may break, since I haven't uploaded all the skill animations or some are invalid. If that happens, just rejoin)
 	Clip of it working : https://drive.google.com/file/d/1FlmhmmrU2i6HdqwLp8a3gAD-BPCp3cbu/view?usp=drive_link
 	-- 
-
-	This script essentially deals with the combat systems, it also allows to scalably insert new styles by adding it in the combatStylesConfig dictionary, 
+	
+	LOGIC:
+	This script  deals with the combat systems, it also allows to scalably insert new styles by adding it in the combatStylesConfig dictionary, 
 	should be following the typeCombatStyles. Plus the animations must be placed into ReplicatedStorage.Anims.
 
 	This script relies on client's input which are received from remotes Events. Based on which input, it will fire its correspondant remote event, which each of them
 	has linked their specific method (for m1,m2,blocking attacks,skill1,skill2,skill3)
-
+	
 	It uses OOP, the class is combatStyle and each player is an object. Each object has his variables (cooldowns, style etc...). It uses methods to deals with the combat system logic.
+	In the attacking methods, it checks if the user can attack/block. Then plays the animation, set the cooldown run the hitbox and applies the damage. It referes to the statistic set in the combatStyleConfig.  
+	The player's object is destroyed when the player quit through the function :Destroy(), which disconnects every connection, animation,sound to prevent memory leak.
 
-	NOTE: VFX hasn't been implemented yet. And some skills do not have animations, so they won't be executed in the game
+	NOTE: VFX hasn't been implemented yet.
 ]]
 
--- [SERVICES 
+-- [SERVICES]
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Debris = game:GetService("Debris")
--- ]
--- [ Anims,Sounds and VFX. Those are used to automatically refer to their instances without needing to manually add each of them into the script
+
+-- [ Anims,Sounds and VFX ]
 local Anims = ReplicatedStorage.Anims
 local Sounds = ReplicatedStorage.Sounds
 local VFX = ReplicatedStorage.VFX
 local Events = ReplicatedStorage.Events
--- ]
+
 local combatStylesConfig = {
 	Boxing = {
 		Stats = {
@@ -56,8 +58,10 @@ local combatStylesConfig = {
 	} ::typeCombatStyles,
 }
 
+type CombatStatus = "Idle" | "Attacking" | "Blocking" | "Dashing" | "Stunned"
+
 type typeCombatStyles = {
-	Stats: { [string]: number },
+	Stats: { [string]: any },
 	Animations: { [string]: string },
 	VFX: { [string]: any },
 	Sounds: { [string]: Sound? },
@@ -80,28 +84,14 @@ local skillEvents = {
 	Skill2 = Events.Skill2,
 	Skill3 = Events.Skill3,
 }
+local playStance = Events.playStance
 
---[[
-	It grabs the animations and sounds from the ReplicatedStorage insert the animations and sounds into the combatStyle table.
-]]
-local function automaticInserterOf_Anims_Sounds_VFX()
-	for styleName, data in pairs(combatStylesConfig) do
-		local folders = {Animations = Anims, Sounds = Sounds, VFX = VFX}
-		for key, rootFolder in pairs(folders) do
-			local styleFolder = rootFolder:FindFirstChild(styleName)
-			if styleFolder then
-				for _, asset in ipairs(styleFolder:GetChildren()) do
-					data[key][asset.Name] = asset
-				end
-			end
-		end
-	end
-end
 
 --[[ [ CONSTRUCTOR ]  
 	An object is created for the player once the function is called and 
 	it sets player's data and loads animation and sounds.
 ]]
+
 function CombatManager.new(plr, styleName)
 	local styleData = combatStylesConfig[styleName]
 	if not styleData then return nil end
@@ -114,79 +104,92 @@ function CombatManager.new(plr, styleName)
 	self.Root = self.Char:WaitForChild("HumanoidRootPart")
 
 	self.AnimsTable = {}
-	self.SoundsTable_ = {}
+	self.SoundsTable = {}
 	self.Style = styleName
 
-	self.canM1 = true
-	self.canM2 = true
-	self.canSkill1 = true
-	self.canSkill2 = true
-	self.canSkill3 = true
-	self.isHitting = false
-	self.isBlocking = false
-	self.isStunned = false
-	self.isDashing = false
+	self.Status = "Idle" :: CombatStatus
+	self.Cooldowns = {}
 	self.inCombat = false
 	self.ComboIndex = 0
 	self.LastM1Time = 0
 	self.StunTick = 0
 	self.LastWalkSpeed = 16
 
-	self:loadAnimations()
-	self:createSounds()
+	self.charConnection = plr.CharacterAdded:Connect(function(char)
+		self:load_Animations_and_Sounds()
+	end)
 
+	if plr.Character then
+		task.defer(function()
+			self:load_Animations_and_Sounds()
+		end)
+	end
+	
 	allPlayers[plr] = self
 	return self
 end
 
 -- [ ASSET LOADING ]
 --[[
-	combatStyles:loadAnimations()
+	combatStyles:load_Animations_and_Sounds()
+	The purpose of this method is to load animations and sounds into 2 tables, which are into the player object. So it's easier to reference each sound, animationTrack and it can easily be applied :Play() or any roblox method related.
+	
+	 Firstly we must refresh all his Character variables, since this will be exectued everytime a player respawns and we also clear the anims and sounds table.
 	 We retrieve the player's style and and Animator inside of his Humanoid.
 	 Then we make a foor loop to into the Style Animations and create and index into the player object which has the animation name and the animationTrack as value
 	 making it easier to stop or play the animation.
-	combatStyles:createSounds()
 	 Same thing was done for the sounds, with the only difference that the sound is cloned into the HumanoidRootPart, so the sound can start from there and not be heard throught the whole map.
 ]]
+function CombatManager:load_Animations_and_Sounds()
+	
+	self:StopAllAttacks()
+	for _, track in pairs(self.AnimsTable) do track:Destroy() end
+	for _, sound in pairs(self.SoundsTable) do sound:Destroy() end
+	table.clear(self.AnimsTable)
+	table.clear(self.SoundsTable)
 
-function CombatManager:loadAnimations()
+	local char = self.Plr.Character
+	if not char then return end
+
+	self.Char = char
+	self.Hum = char:WaitForChild("Humanoid")
+	self.Root = char:WaitForChild("HumanoidRootPart")
+	self.Status = "Idle"
+
 	local styleData = combatStylesConfig[self.Style]
+
 	local animator = self.Hum:FindFirstChildOfClass("Animator")
-	if not animator then
-		animator = Instance.new("Animator")
-		animator.Parent = self.Hum
-	end
 
 	for name, anim in pairs(styleData.Animations) do
 		self.AnimsTable[name] = animator:LoadAnimation(anim)
 	end
-end
 
-function CombatManager:createSounds()
-	local styleData = combatStylesConfig[self.Style]
 	for name, soundTemplate in pairs(styleData.Sounds) do
-		local s = soundTemplate:Clone()
-		s.Parent = self.Root
-		self.SoundsTable_[name] = s
+		local newSound = soundTemplate:Clone()
+		newSound.Parent = self.Root
+		self.SoundsTable[name] = newSound
 	end
-end
 
+	-- roblox is acting weird on playing the stance's style (Idle animation). So i'm going to fire an event to the client so the stance animation can be played
+	playStance:FireClient(self.Plr,styleData.Animations["stance"].AnimationId)
+	
+end
 -- [ Anim/Sound/LOGIC METHODS ]
 
 --[[
 	--
 	combatStyles:PlayAnim()
-		Since we're storing animations into a table which is inside player's object, we search the animation name through the table
+		The purpose of this method is to search the animation passed name passed through the argument and search if the animation track is inside the player's AnimsTable (a table inside player object)
+		we search the animation name through the table
 		if it exist we get the animation speed for the specific action (m1 or m2,skill etc...). If the keyframe argument is passed
 		then we use :GetMarkerReachedSignal() and everytime the animation event is reached we perform the hitbox.
 		Then we play the animation, if we pass atkType, once the animation stops it sets some parameters and slow down the playerr
 	 combatStyles:StopAnim()
 	 	We search the animation into the table which is inside the player's object. If it exist it stops.
 	  combatStyles:PlaySound()
-	  	Similar again, it searches the sounds into sound table inside player's object. If it exist it stops
+	  	Similar again, it searches the sounds into sound table inside player's object. If it exist it plays
 	--
 ]]
-
 function CombatManager:PlayAnim(name, atkType, keyFrame)
 	local track = self.AnimsTable[name]
 	if not track then return end
@@ -196,8 +199,10 @@ function CombatManager:PlayAnim(name, atkType, keyFrame)
 
 	if keyFrame then
 		track:GetMarkerReachedSignal(keyFrame):Once(function()
-			local stats = styleData.Stats[atkType]
-			self:PerformHitbox(stats.dmg, atkType, stats.guardBreak)
+			if self.Status == "Attacking" and atkType then
+				local statistic = styleData.Stats[atkType]
+				self:PerformHitbox(statistic.dmg, atkType, statistic.guardBreak)
+			end
 		end)
 	end
 
@@ -205,8 +210,10 @@ function CombatManager:PlayAnim(name, atkType, keyFrame)
 
 	if atkType then
 		track.Stopped:Once(function()
-			self.isHitting = false
-			self.Hum.WalkSpeed = self.LastWalkSpeed
+			if self.Status == "Attacking" then
+				self.Status = "Idle"
+				self.Hum.WalkSpeed = self.LastWalkSpeed
+			end
 		end)
 	end
 	return track
@@ -218,15 +225,26 @@ function CombatManager:StopAnim(name)
 	end
 end
 
+-- Stops all combat animations if stunned 
+function CombatManager:StopAllAttacks()
+	for name, track in pairs(self.AnimsTable) do
+		if name ~= "stance" and track.IsPlaying then
+			track:Stop()
+		end
+	end
+end
+
 function CombatManager:PlaySound(name)
-	if self.SoundsTable_[name] then
-		self.SoundsTable_[name]:Play()
+	if self.SoundsTable[name] then
+		self.SoundsTable[name]:Play()
 	end
 end
 
 --[[
 	--
 	combatStyles:PerformHitbox()
+	The purpose of this method is to fire a hitbox through the roblox method :GetPartBoundsInBox() and apply the damage and knockback based on the attack.
+
 	it retrieves the attack and get the hitbox size, and calculate the position based on the root position and the hitbox size.
 	Then OverlapParams are set, for the hitbox, where the character itself is excluded to not hit himself and then the hitbox is casted through :GetPartsBoundInBox()
 	A table called hitHum is created to store the hit humanoids and avoid multiple hits.
@@ -279,6 +297,8 @@ function CombatManager:PerformHitbox(dmg, atkType, isGuardBreak)
 			end
 		end
 	end
+	
+	
 end
 
 --[[
@@ -288,22 +308,26 @@ end
 ]]
 
 function CombatManager:Stun(stunStats)
+	self:StopAllAttacks()
+
 	self.StunTick += 1
 	local current = self.StunTick
-	self.isStunned = true
+	self.Status = "Stunned"
+	self.isBlocking = false
 	self.Hum.WalkSpeed = stunStats.enemyWalkSpeed
 
 	Events.canDash:FireClient(self.Plr, false)
 	Events.canRun:FireClient(self.Plr, false)
 
 	task.delay(stunStats.stunTime, function()
-		if self.StunTick == current then
-			self.isStunned = false
+		if self.StunTick == current and self.Status == "Stunned" then
+			self.Status = "Idle"
 			self.Hum.WalkSpeed = self.LastWalkSpeed
 			Events.canDash:FireClient(self.Plr, true)
 			Events.canRun:FireClient(self.Plr, true)
 		end
 	end)
+	
 end
 
 --[[
@@ -333,22 +357,22 @@ end
 
 --[[
 	combatStyles:M1()
+	The purpose of this method is to count the combo hit, play the animation, set the cooldown.
 	It checks if the user can M1 and other variables.
 	Retrieves the m1 statistics of the player's style. If last time that the player landed a M1 was more than 5 seconds ago, it resets the combo index.
 	it calculates the comboIndex and make it not surpass 4. It plays the animation, the :PlayAnim() will call the :PerformHitbox(). Furthermore it plays the sound of the M1 .
 	It fires the event to tell the client to show the cooldown in the ui
 	It retrieves the cooldown per M1 and uses task.delay and set the canM1 to true after the cd is over.
 ]]
-
 function CombatManager:M1()
-	if not self.canM1 or self.isBlocking or self.isStunned or self.isHitting then return end
+	if self.Status ~= "Idle" or self.Cooldowns["m1"] or self.isBlocking then return end
 
 	local statistic = combatStylesConfig[self.Style].Stats.m1
-	if os.clock() - self.LastM1Time >= 5 then self.ComboIndex = 0 end -- Usato os.clock() anziché tick()
+	if os.clock() - self.LastM1Time >= 5 then self.ComboIndex = 0 end
 
 	self.ComboIndex = (self.ComboIndex % 4) + 1
-	self.isHitting = true
-	self.canM1 = false
+	self.Status = "Attacking"
+	self.Cooldowns["m1"] = true
 	self.LastM1Time = os.clock()
 	self.Hum.WalkSpeed = statistic.WalkSpeed
 
@@ -357,8 +381,12 @@ function CombatManager:M1()
 
 	local cd = (self.ComboIndex == 4) and statistic.comboCD or statistic.cd
 	m1Event:FireClient(self.Plr, cd)
-	task.delay(cd, function() self.canM1 = true end)
+
+	task.delay(cd, function() 
+		self.Cooldowns["m1"] = nil 
+	end)
 end
+
 
 --[[
 	combatStyles:M2()
@@ -370,18 +398,21 @@ end
 ]]
 
 function CombatManager:M2()
-	if not self.canM2 or self.isBlocking or self.isStunned or self.isHitting then return end
+	if self.Status ~= "Idle" or self.Cooldowns["m2"] or self.isBlocking then return end
 
 	local statistic = combatStylesConfig[self.Style].Stats.m2
-	self.isHitting = true
-	self.canM2 = false
+	self.Status = "Attacking"
+	self.Cooldowns["m2"] = true
 	self.Hum.WalkSpeed = statistic.WalkSpeed
 
 	self:PlayAnim("m2", "m2", "Hit")
 	self:PlaySound("m2Swing")
 
 	m2Event:FireClient(self.Plr, statistic.cd)
-	task.delay(statistic.cd, function() self.canM2 = true end)
+
+	task.delay(statistic.cd, function() 
+		self.Cooldowns["m2"] = nil 
+	end)
 end
 
 --[[ 
@@ -390,22 +421,25 @@ end
 	If the player is blocking it won't run. The run is client sided for performance reasons
 ]]
 
+
 function CombatManager:Block(isPressing)
-	if self.isStunned or (self.isHitting and isPressing) then return end
-
-	local stats = combatStylesConfig[self.Style].Stats.block
-	self.isBlocking = isPressing
-
 	if isPressing then
-		self:PlayAnim("block", nil)
-		self.Hum.WalkSpeed = stats.WalkSpeed
-	else
-		self:StopAnim("block")
-		self.Hum.WalkSpeed = self.LastWalkSpeed
-	end
-	Events.canRun:FireClient(self.Plr, not self.isBlocking)
-end
+		if self.Status ~= "Idle" then return end
 
+		local statistic = combatStylesConfig[self.Style].Stats.block
+		self.Status = "Blocking"
+		self:PlayAnim("block")
+		self.Hum.WalkSpeed = statistic.WalkSpeed
+		Events.canRun:FireClient(self.Plr, false)
+	else
+		if self.Status ~= "Blocking" then return end
+
+		self:StopAnim("block")
+		self.Status = "Idle"
+		self.Hum.WalkSpeed = self.LastWalkSpeed
+		Events.canRun:FireClient(self.Plr, true)
+	end
+end
 --[[
 	combatStyles:ExecuteSkill()
 	detect if the user can do the skill
@@ -414,16 +448,18 @@ end
 ]]
 
 function CombatManager:ExecuteSkill(skill)
-	if not self["can"..skill] or self.isBlocking or self.isStunned or self.isHitting then return end
+	if self.Status ~= "Idle" or self.Cooldowns[skill] or self.isBlocking then return end
 
 	local statistic = combatStylesConfig[self.Style].Stats[skill]
-	self["can"..skill] = false
-	self.isHitting = true
+	self.Status = "Attacking"
+	self.Cooldowns[skill] = true
 
 	skillEvents[skill]:FireClient(self.Plr, statistic.cd)
 	self:PlayAnim(skill, skill, "Hit")
 
-	task.delay(statistic.cd, function() self["can"..skill] = true end)
+	task.delay(statistic.cd, function() 
+		self.Cooldowns[skill] = nil 
+	end)
 end
 
 --[[
@@ -435,26 +471,37 @@ end
 
 function CombatManager:ChangeStyle(newStyle)
 	if not combatStylesConfig[newStyle] or debounceChangeStyle[self.Plr] then return end
-
+	
 	debounceChangeStyle[self.Plr] = true
-	self:CleanAssets()
+	self:StopAllAttacks()
+
+	for _, track in pairs(self.AnimsTable) do track:Destroy() end
+	for _, sound in pairs(self.SoundsTable) do sound:Destroy() end
+	table.clear(self.AnimsTable)
+	table.clear(self.SoundsTable)
 
 	self.Style = newStyle
-	self:loadAnimations()
-	self:createSounds()
+	self:load_Animations_and_Sounds()
+	self.Status = "Idle"
 
 	if self.AnimsTable["stance"] then self.AnimsTable["stance"]:Play() end
 
 	task.delay(cdChangeStyle, function() debounceChangeStyle[self.Plr] = false end)
 end
 
--- destroyes animations and sound an clean the tables. So it cleans everythimg to prevent memory leaks
+-- disconnnects all the connections related to the character, destroys animations and sound an clean the tables. So it cleans everythimg to prevent memory leaks
 function CombatManager:Destroy()
-	for _, track in pairs(self.AnimsTable) do track:Stop(); track:Destroy() end
-	for _, sound in pairs(self.SoundsTable_) do sound:Destroy() end
-	table.clear(self.AnimsTable)
-	table.clear(self.SoundsTable_)
+	if self.charConnection then 
+		self.charConnection:Disconnect() 
+	end
 	
+	self:StopAllAttacks()
+	for _, track in pairs(self.AnimsTable) do track:Destroy() end
+	for _, sound in pairs(self.SoundsTable) do sound:Destroy() end
+	table.clear(self.AnimsTable)
+	table.clear(self.SoundsTable)
+	table.clear(self.Cooldowns)
+
 	allPlayers[self.Plr] = nil
 end
 
@@ -489,6 +536,19 @@ Events.getFightingStyles.OnServerInvoke = function()
 	return names
 end
 
+local function automaticInserterOf_Anims_Sounds_VFX()
+	for styleName, data in pairs(combatStylesConfig) do
+		local folders = {Animations = Anims, Sounds = Sounds, VFX = VFX}
+		for key, rootFolder in pairs(folders) do
+			local styleFolder = rootFolder:FindFirstChild(styleName)
+			if styleFolder then
+				for _, asset in ipairs(styleFolder:GetChildren()) do
+					data[key][asset.Name] = asset
+				end
+			end
+		end
+	end
+end
 --[[
 	[ STARTUP ]
 	It calls the inserter of animation and Sounds. It grabs the animations and sounds from the ReplcStorage insert the animations and sounds into the combatStyle table.
@@ -500,16 +560,7 @@ function CombatManager.Start()
 	automaticInserterOf_Anims_Sounds_VFX()
 
 	Players.PlayerAdded:Connect(function(plr)
-		plr.CharacterAdded:Connect(function(char)
-			if allPlayers[plr] then
-				allPlayers[plr]:Destroy()
-			end
-
-			local obj = CombatManager.new(plr, "Boxing")
-			task.delay(1, function()
-				if obj and obj.AnimsTable["stance"] then obj.AnimsTable["stance"]:Play() end
-			end)
-		end)
+		CombatManager.new(plr,"Boxing")
 	end)
 
 	Players.PlayerRemoving:Connect(function(plr)
