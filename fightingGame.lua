@@ -2,44 +2,61 @@
 --[[ 
 	-- IMPORTANT LINKS --
 	Game link: https://www.roblox.com/games/86962201967541/Battlegrounds-test 
-	(Note: It may break if some skill animations are not fully uploaded or valid yet. Rejoining resolves most asset-loading issues.)
-	Clip of functionality: https://drive.google.com/file/d/1FlmhmmrU2i6HdqwLp8a3gAD-BPCp3cbu/view?usp=drive_link
-	
-	====================================================================================================
-	ARCHITECTURE & LOGIC OVERVIEW:
-	
-	1. SCALABILITY: This system is built around a centralized configuration dictionary (combatStylesConfig). 
-	   Adding new fighting styles only requires adding a new table entry and placing the corresponding assets 
-	   in ReplicatedStorage. The script automatically parses and handles the rest.
-	   
-	2. OOP PARADIGM: The script uses Object-Oriented Programming (OOP). Each player is instantiated as a 
-	   CombatManager object. This encapsulates their individual state (cooldowns, current combo, status, etc.) 
-	   preventing cross-contamination between players and making state management highly organized.
-	   
-	3. CLIENT-SERVER MODEL: The server handles the source of truth for logic (hitboxes, state checking, damage) 
-	   and receives input triggers via RemoteEvents. It immediately validates the player's state (Status, cooldowns) 
-	   to prevent exploiters from spoofing attacks or bypassing cooldowns.
-	   
-	4. MEMORY MANAGEMENT: Dedicated :Destroy() method ensures that when a player leaves or resets, all 
-	   RBXScriptConnections, cloned sounds, and loaded AnimationTracks are properly garbage-collected to prevent memory leaks.
-	====================================================================================================
+	Clip of the game: https://drive.google.com/file/d/1FlmhmmrU2i6HdqwLp8a3gAD-BPCp3cbu/view?usp=drive_link
+
+	How does it work?
+	-- STRUCTURE
+	Each style is written inside combatStyleConfig, all of them have their values that can be modified. This structure allows to insert rapidly basic styles and animations are retrieved from ReplicatedStorage.Anims and each style has it's folder 
+	with their animation name to keep it organized.
+	This script uses OOP, the player is an object of the class CombatManager and it has several variables for the combat system and uses method for all the attacks, blocks, stun, knockback and animations and sounds.
+	The constructor is called upon a player joining for the creation of the object into the class. Furthermore,  and it calls a function that loads all the animations  and create the sounds into the char.
+	To ensure that the function is applied there's  a connection when the player's character appears. The Object is cleared when the player leaves.
+
+	-- Functions/methods
+	load_Animations_and_Sounds() method, firstly destroys and clear sounds and animations table in case the character respawns then procedes retrieve the style and insert 
+	the animation track of each animation into the the index's AnimsTable. After that, it creates all the sounds in to the character and it adds it into the SoundsTable with the name as index.
+	Lastly, it fires a remote event to play the stance. This was done to ensure it would play.
+
+	automaticInserterOf_Anims_Sounds() populates each style's in combatStyleConfig ANIM/SOUNDS from ReplicatedStorage, this speeds up the process of a new style creation. It's called once into the Start function (which is called by a server script), 
+	which also deals with the creation and destruction of player objects when player joins and leave , therefore it prevents memory leak by destroying the unused player's object who has left.
+	Furthermore, through the Remote Function getFightingStyles it automatically sends to the client all the styles so they can be showed without needing to update all the style changes from the client side. 
+	This is done to allow the player to change the fighting style. Indeed the method ChangeStyle(), overwrite the Style variable with the new one and calls load_Animations_and_Sounds()
+
+	-- COMBAT (Attacks, Hitbox, Knockback, Stun, Block)
+	About the combat, the script execute the functions based on the fired remote event given from the client's input.
+	For any attack, it runs a basic if checks to prevent from hitting while being hit. Also, the style has to be retrieved first from the object variable so the proper stats.animation,sound can be used.
+	Specifically, the M1 has a combo system and by a formula it prevents from increasing after the 3th (so 4 hit, since it starts from 0). It's done through a modulo operator which gives the remainder of dividing self.ComboIndex by 4 and it adds + 1 [0: (0 % 4) + 1 -> 0 + 1 = 1 ... 4:(4%4)+1 ->0+1=1 
+	On the attacks functions, variables are set such as the status (="Attacking") and cooldown are applied in the plr's object table called cooldown where the index is the specific attack and the value is boolean or nil.
+	Then sounds and animations are played through a method from the player's object, in the sound method it checks if the sound exist in the player's table (SoundsTable),
+	in the animation method it checks if the attack exist and it plays the animation based on the speed's stats. Also, it uses a marker signal called "Hit" so far for each attacks and when it's reached it plays the PerformHitbox method.
+
+	The Block method checks if the user is pressing the button, if true then it checks the style and set status to Blocking, gets slowed down and then plays the block animation while disallowing the run through a remote Event.
+	If it's not pressing the key then it resets the animation and status is back to "Idle" and can run again.
+
+	The method retrieves the stats to get the size of the attacks, then it get's the position and it cast a hitbox, and for each part that has been hit the script ensure that it's a player and it applies a debounce through a table (hitHum) to prevent from getting hit
+	multiple times per attack frame,
+	Furthermore, it checks if the target has blocked the attack and if it did then it plays the blocking sound and the damage is not applied. However, if the attack is a guardBreak or the hit was received behind then it will land and it will apply the damage 
+	based on the statistics and also plays the sound.
+	Lastly, it applies a stun for each hit and knockback if the attack is M2 or the 4th M1 hit.
+	The stun it's based on the style's statistic and it prevents the player from doing everything (No attacks,blocks and dash) while being
+	slowed down, when the time passes then the target retrieve his back to "Idle" Status and is not slowed down anymore.
+	StunTick increases per hit and it prevents from getting infinitely stunned.
+	ApplyKnockback method creates an attachment and a linear velocity and by this it sets its VectorVelocity based on where the attacker is facing at and it tilt slighly upwards the enemy to prevent from collidin with the floor which would reduce the knockback.
+
 ]]
 
---============= [ SERVICES ] =============--
+-- Services
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Debris = game:GetService("Debris")
 
---============= [ ASSETS & FOLDERS ] =============--
+--
 local Anims = ReplicatedStorage.Anims
 local Sounds = ReplicatedStorage.Sounds
 local VFX = ReplicatedStorage.VFX
 local Events = ReplicatedStorage.Events
 
---[[
-	Dictionary containing all statistics and placeholders for assets.
-	Acts as the single source of truth for balancing and combat data.
-]]
+
 local combatStylesConfig = {
 	Boxing = {
 		Stats = {
@@ -76,16 +93,16 @@ type typeCombatStyles = {
 	Sounds: { [string]: Sound? },
 }
 
---============= [ CLASS SETUP ] =============--
+-- Class
 local CombatManager = {}
 CombatManager.__index = CombatManager
 
---============= [ STATE VARIABLES ] =============--
+-- Variables
 local allPlayers = {}
 local cdChangeStyle = 15
 local debounceChangeStyle = {}
 
---============= [ REMOTE EVENTS ] =============--
+-- Remote Events
 local m1Event = Events.m1
 local m2Event = Events.m2
 local blockEvent = Events.block
@@ -96,15 +113,6 @@ local skillEvents = {
 }
 local playStance = Events.playStance
 
-
---[[
-	@description Constructor method for the CombatManager class.
-	@logic Initializes the player's object, setting up fundamental variables,
-		   state tracking, and listening to CharacterAdded to refresh data on respawn.
-	@param plr (Player) The player joining the game.
-	@param styleName (string) The initial combat style assigned to the player.
-	@return self (table) The created CombatManager object.
-]]
 function CombatManager.new(plr, styleName)
 	local styleData = combatStylesConfig[styleName]
 	if not styleData then return nil end
@@ -142,14 +150,6 @@ function CombatManager.new(plr, styleName)
 	return self
 end
 
---============= [ ASSET LOADING METHODS ] =============--
---[[
-	@description Caches animations and clones sounds directly into the player's character.
-	@logic Called upon spawning/respawning. It explicitly clears previous tracks and sounds 
-		   to prevent memory leaks. Sounds are parented to the HumanoidRootPart to ensure
-		   3D spatial audio (so attacks aren't heard map-wide). It then requests the client 
-		   to play the stance animation to circumvent server-sided Animator replication quirks.
-]]
 function CombatManager:load_Animations_and_Sounds()
 
 	self:StopAllAttacks()
@@ -185,14 +185,6 @@ function CombatManager:load_Animations_and_Sounds()
 
 end
 
---============= [ ANIMATION / SOUND METHODS ] =============--
-
---[[
-	@description Plays an animation and ties hitbox execution to animation Keyframes.
-	@logic If a keyFrame string is provided, we use :GetMarkerReachedSignal() to perform 
-		   the hitbox exactly when the animation visually strikes. This ensures accurate synchronization 
-		   between visuals and logic. Also handles state resetting when the animation ends.
-]]
 function CombatManager:PlayAnim(name, atkType, keyFrame)
 	local track = self.AnimsTable[name]
 	if not track then return end
@@ -222,18 +214,12 @@ function CombatManager:PlayAnim(name, atkType, keyFrame)
 	return track
 end
 
---[[ Stops a specific animation safely if it exists in the cache. ]]
 function CombatManager:StopAnim(name)
 	if self.AnimsTable[name] then
 		self.AnimsTable[name]:Stop()
 	end
 end
 
---[[ 
-	@description Iterates through loaded animations and halts active combat tracks.
-	@logic Crucial for interruptions (like getting stunned) where the player's active 
-		   attack must be visually and logically canceled. 
-]]
 function CombatManager:StopAllAttacks()
 	for name, track in pairs(self.AnimsTable) do
 		if name ~= "stance" and track.IsPlaying then
@@ -242,26 +228,12 @@ function CombatManager:StopAllAttacks()
 	end
 end
 
---[[ Plays a cached sound effect safely. ]]
 function CombatManager:PlaySound(name)
 	if self.SoundsTable[name] then
 		self.SoundsTable[name]:Play()
 	end
 end
 
-
---============= [ CORE COMBAT LOGIC METHODS ] =============--
-
---[[
-	@description Casts a spatial hitbox to detect and process hits on enemy characters.
-	@logic 
-	- Spatial Query: Utilizes workspace:GetPartBoundsInBox optimized with OverlapParams to exclude the caster.
-	- Multi-Hit Prevention: A hitHum dictionary ensures an enemy is only damaged once per swing.
-	- Block Detection: Checks if the target's isBlocking state is true.
-	- Directional Logic: Uses a Dot Product vector math check (dot < 0.2). If the attacker is hitting the target 
-	  from behind, the block is bypassed, heavily rewarding positioning. 
-	- Applying Effects: Dynamically applies damage, hitstun, and knockback based on the move's configuration.
-]]
 function CombatManager:PerformHitbox(dmg, atkType, isGuardBreak)
 	local styleData = combatStylesConfig[self.Style]
 	local statistics = styleData.Stats[atkType]
@@ -310,13 +282,6 @@ function CombatManager:PerformHitbox(dmg, atkType, isGuardBreak)
 
 end
 
---[[
-	@description Handles applying and clearing hitstun to a player.
-	@logic Uses a StunTick epoch system. Every time a player is stunned, the ticket increments.
-		   The delayed unstun task will only execute if its captured ticket matches the current ticket. 
-		   This effectively prevents overlapping stun timers from prematurely unstunning a player who 
-		   was caught in a combo. Also restricts client movement via RemoteEvents.
-]]
 function CombatManager:Stun(stunStats)
 	self:StopAllAttacks()
 
@@ -340,13 +305,6 @@ function CombatManager:Stun(stunStats)
 
 end
 
---[[
-	@description Pushes an enemy backward utilizing the physics engine.
-	@logic Implements physic.
-		   The force vector calculates the attacker's LookVector and adds a slight upward Y-axis 
-		   modifier. This reduces ground friction friction, creating a smoother knockback arc.
-		   Both the constraint and attachment are automatically cleaned up by Debris.
-]]
 function CombatManager:ApplyKnockback(targetRoot, force)
 	if not targetRoot then return end
 	local att = Instance.new("Attachment")
@@ -362,14 +320,6 @@ function CombatManager:ApplyKnockback(targetRoot, force)
 	Debris:AddItem(att, 0.2)
 end
 
---============= [ ACTION METHODS (M1, M2, BLOCK, SKILLS) ] =============--
-
---[[
-	@description Standard light attack sequence handler.
-	@logic Evaluates state readiness, handles combo incrementation (resetting after 5s or wrapping 
-		   via modulo math), triggers animations/sounds, applies speed penalties, and sends cooldown UI 
-		   events to the client. Uses task.delay to natively lift the internal cooldown flag.
-]]
 function CombatManager:M1()
 	if self.Status ~= "Idle" or self.Cooldowns["m1"] or self.isBlocking then return end
 
@@ -393,12 +343,6 @@ function CombatManager:M1()
 	end)
 end
 
-
---[[
-	@description Heavy attack handler.
-	@logic Operates similarly to M1, but uses independent cooldown tracking and applies guardBreak 
-		   capabilities as dictated by the configuration table.
-]]
 function CombatManager:M2()
 	if self.Status ~= "Idle" or self.Cooldowns["m2"] or self.isBlocking then return end
 
@@ -417,11 +361,6 @@ function CombatManager:M2()
 	end)
 end
 
---[[ 
-	@description Defensive action handler.
-	@logic Handles the hold/release nature of blocking based on isPressing boolean. 
-		   Slows player movement dynamically and communicates with the client to disable sprinting functionality.
-]]
 function CombatManager:Block(isPressing)
 	if isPressing then
 		if self.Status ~= "Idle" then return end
@@ -441,12 +380,6 @@ function CombatManager:Block(isPressing)
 	end
 end
 
---[[
-	@description Modular skill execution handler.
-	@logic Accepts the requested skill key as an argument, pulling its respective logic from the 
-		   combat dictionary dynamically. This allows infinite scaling of skills without writing hardcoded 
-		   functions for each specific ability.
-]]
 function CombatManager:ExecuteSkill(skill)
 	if self.Status ~= "Idle" or self.Cooldowns[skill] or self.isBlocking then return end
 
@@ -462,21 +395,11 @@ function CombatManager:ExecuteSkill(skill)
 	end)
 end
 
---[[
-	@description Allows players to transition between different loaded combat styles.
-	@logic Safely cleans up the active style's tracks and sounds, updates the internal Style reference, 
-		   and executes the asset loader again. Features a dedicated debounce to prevent rapid-switching abuse.
-]]
 function CombatManager:ChangeStyle(newStyle)
 	if not combatStylesConfig[newStyle] or debounceChangeStyle[self.Plr] then return end
 
 	debounceChangeStyle[self.Plr] = true
 	self:StopAllAttacks()
-
-	for _, track in pairs(self.AnimsTable) do track:Destroy() end
-	for _, sound in pairs(self.SoundsTable) do sound:Destroy() end
-	table.clear(self.AnimsTable)
-	table.clear(self.SoundsTable)
 
 	self.Style = newStyle
 	self:load_Animations_and_Sounds()
@@ -487,12 +410,6 @@ function CombatManager:ChangeStyle(newStyle)
 	task.delay(cdChangeStyle, function() debounceChangeStyle[self.Plr] = false end)
 end
 
---[[
-	@description Garbage collection method for the class instance.
-	@logic Called upon PlayerRemoving. Essential in OOP to meticulously sever all RBXScriptConnections, 
-		   halt all tracks, destroy cloned Instances, and clear tables, ensuring no references 
-		   linger in memory after the player leaves.
-]]
 function CombatManager:Destroy()
 	if self.charConnection then 
 		self.charConnection:Disconnect() 
@@ -507,10 +424,6 @@ function CombatManager:Destroy()
 
 	allPlayers[self.Plr] = nil
 end
-
---============= [ SERVER EVENT LISTENERS ] =============--
--- These listeners act as the bridge between client inputs and server logic. 
--- They perform a quick existence check in allPlayers before calling the respective method.
 
 m1Event.OnServerEvent:Connect(function(plr)
 	if allPlayers[plr] then allPlayers[plr]:M1() end
@@ -542,14 +455,6 @@ Events.getFightingStyles.OnServerInvoke = function()
 	return names
 end
 
---============= [ INITIALIZATION ] =============--
-
---[[
-	@description Utility function that populates the config dictionary dynamically.
-	@logic Iterates over ReplicatedStorage folders and matches them with combatStylesConfig keys. 
-		   This prevents developers from needing to manually type out pathways for hundreds of assets, 
-		   drastically improving the scalability of adding new styles.
-]]
 local function automaticInserterOf_Anims_Sounds_VFX()
 	for styleName, data in pairs(combatStylesConfig) do
 		local folders = {Animations = Anims, Sounds = Sounds, VFX = VFX}
@@ -564,11 +469,6 @@ local function automaticInserterOf_Anims_Sounds_VFX()
 	end
 end
 
---[[
-	@description Bootstraps the framework.
-	@logic Executes the asset parser and sets up the fundamental PlayerAdded/Removing listeners 
-		   that dictate the lifecycle of our CombatManager objects.
-]] 
 function CombatManager.Start()
 	automaticInserterOf_Anims_Sounds_VFX()
 
