@@ -30,6 +30,8 @@
 	Then sounds and animations are played through a method from the player's object, in the sound method it checks if the sound exist in the player's table (SoundsTable),
 	in the animation method it checks if the attack exist and it plays the animation based on the speed's stats. Also, it uses a marker signal called "Hit" so far for each attacks and when it's reached it plays the PerformHitbox method.
 
+	For the attacks, a remote event is fired so it shows the cooldown to the client
+
 	The Block method checks if the user is pressing the button, if true then it checks the style and set status to Blocking, gets slowed down and then plays the block animation while disallowing the run through a remote Event.
 	If it's not pressing the key then it resets the animation and status is back to "Idle" and can run again.
 
