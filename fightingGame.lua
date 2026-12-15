@@ -505,7 +505,7 @@ function CombatManager.Start()
 	automaticInserterOf_Anims_Sounds_VFX()
 
 	for _, plr in ipairs(Players:GetPlayers()) do
-		CombatManager.new(plr, "Boxing") -- initialize players who joined before the module finished starting up
+		CombatManager.new(plr, "Boxing") -- done in case players joined before the module finished starting up may risk to not receive the style
 	end
 
 	Players.PlayerAdded:Connect(function(plr: Player)
