@@ -115,7 +115,7 @@ local skillEvents = {
 }
 local playStance = Events.playStance
 
-function CombatManager.new(plr, styleName)
+function CombatManager.new(plr : Player, styleName : string)
 	local styleData = combatStylesConfig[styleName]
 	if not styleData then return nil end
 
@@ -170,7 +170,7 @@ function CombatManager:load_Animations_and_Sounds()
 
 	local styleData = combatStylesConfig[self.Style]
 
-	local animator = self.Hum:FindFirstChildOfClass("Animator")
+	local animator = self.Hum:WaitForChild("Animator")
 
 	for name, anim in pairs(styleData.Animations) do
 		self.AnimsTable[name] = animator:LoadAnimation(anim)
@@ -181,13 +181,12 @@ function CombatManager:load_Animations_and_Sounds()
 		newSound.Parent = self.Root
 		self.SoundsTable[name] = newSound
 	end
-
+	
 	-- roblox is acting weird on playing the stance's style (Idle animation). So i'm going to fire an event to the client so the stance animation can be played
 	playStance:FireClient(self.Plr,styleData.Animations["stance"].AnimationId)
-
 end
 
-function CombatManager:PlayAnim(name, atkType, keyFrame)
+function CombatManager:PlayAnim(name : string, atkType : string, keyFrame : string) : AnimationTrack
 	local track = self.AnimsTable[name]
 	if not track then return end
 
@@ -216,7 +215,7 @@ function CombatManager:PlayAnim(name, atkType, keyFrame)
 	return track
 end
 
-function CombatManager:StopAnim(name)
+function CombatManager:StopAnim(name : string)
 	if self.AnimsTable[name] then
 		self.AnimsTable[name]:Stop()
 	end
@@ -284,7 +283,7 @@ function CombatManager:PerformHitbox(dmg, atkType, isGuardBreak)
 
 end
 
-function CombatManager:Stun(stunStats)
+function CombatManager:Stun(stunStats : number)
 	self:StopAllAttacks()
 
 	self.StunTick += 1
@@ -307,7 +306,7 @@ function CombatManager:Stun(stunStats)
 
 end
 
-function CombatManager:ApplyKnockback(targetRoot, force)
+function CombatManager:ApplyKnockback(targetRoot : Part, force : number)
 	if not targetRoot then return end
 	local att = Instance.new("Attachment")
 	att.Parent = targetRoot
@@ -363,7 +362,7 @@ function CombatManager:M2()
 	end)
 end
 
-function CombatManager:Block(isPressing)
+function CombatManager:Block(isPressing : boolean?)
 	if isPressing then
 		if self.Status ~= "Idle" then return end
 
@@ -382,7 +381,7 @@ function CombatManager:Block(isPressing)
 	end
 end
 
-function CombatManager:ExecuteSkill(skill)
+function CombatManager:ExecuteSkill(skill : string)
 	if self.Status ~= "Idle" or self.Cooldowns[skill] or self.isBlocking then return end
 
 	local statistic = combatStylesConfig[self.Style].Stats[skill]
@@ -397,7 +396,7 @@ function CombatManager:ExecuteSkill(skill)
 	end)
 end
 
-function CombatManager:ChangeStyle(newStyle)
+function CombatManager:ChangeStyle(newStyle : string)
 	if not combatStylesConfig[newStyle] or debounceChangeStyle[self.Plr] then return end
 
 	debounceChangeStyle[self.Plr] = true
@@ -427,15 +426,15 @@ function CombatManager:Destroy()
 	allPlayers[self.Plr] = nil
 end
 
-m1Event.OnServerEvent:Connect(function(plr)
+m1Event.OnServerEvent:Connect(function(plr : Player)
 	if allPlayers[plr] then allPlayers[plr]:M1() end
 end)
 
-m2Event.OnServerEvent:Connect(function(plr)
+m2Event.OnServerEvent:Connect(function(plr : Player)
 	if allPlayers[plr] then allPlayers[plr]:M2() end
 end)
 
-blockEvent.OnServerEvent:Connect(function(plr, isPressing)
+blockEvent.OnServerEvent:Connect(function(plr : Player, isPressing : boolean)
 	if allPlayers[plr] then allPlayers[plr]:Block(isPressing) end
 end)
 
@@ -445,11 +444,11 @@ for name, event in pairs(skillEvents) do
 	end)
 end
 
-Events.changeStyle.OnServerEvent:Connect(function(plr, style)
+Events.changeStyle.OnServerEvent:Connect(function(plr : Player, style : string)
 	if allPlayers[plr] then allPlayers[plr]:ChangeStyle(style) end
 end)
 
-Events.getFightingStyles.OnServerInvoke = function()
+Events.getFightingStyles.OnServerInvoke = function() : {string}
 	local names = {}
 	for name, _ in pairs(combatStylesConfig) do
 		table.insert(names, name)
